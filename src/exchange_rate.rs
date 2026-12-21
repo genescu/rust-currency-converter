@@ -1,131 +1,246 @@
-use async_trait::async_trait;
-use reqwest::{Client, Error as ReqwestError};
-use serde::{Deserialize, Serialize};
+//! Exchange-rate sources: the HTTP API with an on-disk cache as fallback.
+
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read};
 use std::fmt;
-use std::path::PathBuf;
-use serde_json::{json, Value};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-#[derive(Debug, Deserialize, Serialize)]
-struct ExchangeRates {
-    rates: HashMap<String, f64>,
+use serde::{Deserialize, Serialize};
+
+/// Public endpoint of the open (key-less) exchangerate-api.com rates.
+pub const DEFAULT_API_URL: &str = "https://api.exchangerate-api.com/v4";
+
+/// Upper bound for one complete request (connect, send, read body).
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Rates for one base currency, as returned by `GET {api}/latest/{BASE}`.
+///
+/// Unknown fields in the response (provider, terms, ...) are ignored.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct ExchangeRates {
+    pub base: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    pub rates: HashMap<String, f64>,
 }
 
-#[async_trait]
-pub trait ExchangeRateProvider {
-    async fn get_exchange_rate(&self, from: &str, to: &str) -> Result<f64, ExchangeRateError>;
+impl ExchangeRates {
+    /// Parses an API response or cache file.
+    pub fn from_json(json: &str) -> Result<Self, ExchangeRateError> {
+        serde_json::from_str(json).map_err(ExchangeRateError::Parse)
+    }
+
+    /// Returns the rate for `from -> to`; `from` must be the base currency.
+    pub fn rate(&self, from: &str, to: &str) -> Result<f64, ExchangeRateError> {
+        if !self.base.eq_ignore_ascii_case(from) {
+            return Err(ExchangeRateError::BaseMismatch {
+                expected: from.to_string(),
+                found: self.base.clone(),
+            });
+        }
+        match self.rates.get(to) {
+            Some(&rate) if rate.is_finite() && rate > 0.0 => Ok(rate),
+            Some(_) => Err(ExchangeRateError::InvalidRate(to.to_string())),
+            None => Err(ExchangeRateError::RateNotFound {
+                from: from.to_string(),
+                to: to.to_string(),
+            }),
+        }
+    }
 }
 
+/// Everything that can go wrong while getting a rate.
 #[derive(Debug)]
 pub enum ExchangeRateError {
-    RequestError(ReqwestError),
-    IoError(io::Error),
-    RateNotFound(String, String),
-    NetworkError(String),
+    /// Connection failure, timeout or a broken response body.
+    Network(reqwest::Error),
+    /// The API answered with a non-success HTTP status.
+    Status(u16),
+    Parse(serde_json::Error),
+    Io(io::Error),
+    BaseMismatch {
+        expected: String,
+        found: String,
+    },
+    RateNotFound {
+        from: String,
+        to: String,
+    },
+    InvalidRate(String),
+}
+
+impl ExchangeRateError {
+    /// Errors after which a cached copy of the rates is a sensible answer:
+    /// the service is unreachable, slow or failing on its side.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            ExchangeRateError::Network(_) => true,
+            ExchangeRateError::Status(code) => *code == 429 || *code >= 500,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for ExchangeRateError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ExchangeRateError::RequestError(err) => write!(f, "Request error: {}", err),
-            ExchangeRateError::IoError(err) => write!(f, "IO error: {}", err),
-            ExchangeRateError::RateNotFound(from, to) => write!(f, "Exchange rate from {} to {} not found.", from, to),
-            ExchangeRateError::NetworkError(err) => write!(f, "Network error: {}", err),
+            ExchangeRateError::Network(err) if err.is_timeout() => {
+                write!(f, "the rate service did not answer in time")
+            }
+            ExchangeRateError::Network(err) => write!(f, "network error: {err}"),
+            ExchangeRateError::Status(404) => {
+                write!(f, "the rate service does not know this currency (HTTP 404)")
+            }
+            ExchangeRateError::Status(code) => write!(f, "the rate service answered HTTP {code}"),
+            ExchangeRateError::Parse(err) => write!(f, "unexpected rate data: {err}"),
+            ExchangeRateError::Io(err) => write!(f, "cache error: {err}"),
+            ExchangeRateError::BaseMismatch { expected, found } => {
+                write!(f, "rates are based on {found}, not {expected}")
+            }
+            ExchangeRateError::RateNotFound { from, to } => {
+                write!(f, "no exchange rate from {from} to {to}")
+            }
+            ExchangeRateError::InvalidRate(to) => write!(f, "invalid exchange rate for {to}"),
         }
     }
 }
 
-impl From<ReqwestError> for ExchangeRateError {
-    fn from(error: ReqwestError) -> Self {
-        ExchangeRateError::RequestError(error)
+impl std::error::Error for ExchangeRateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ExchangeRateError::Network(err) => Some(err),
+            ExchangeRateError::Parse(err) => Some(err),
+            ExchangeRateError::Io(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<reqwest::Error> for ExchangeRateError {
+    fn from(err: reqwest::Error) -> Self {
+        ExchangeRateError::Network(err)
     }
 }
 
 impl From<io::Error> for ExchangeRateError {
-    fn from(error: io::Error) -> Self {
-        ExchangeRateError::IoError(error)
+    fn from(err: io::Error) -> Self {
+        ExchangeRateError::Io(err)
     }
 }
 
+/// A source of exchange rates.
+// Used only with static dispatch inside this crate, so the missing `Send`
+// bound on the returned future is not a concern.
+#[allow(async_fn_in_trait)]
+pub trait ExchangeRateProvider {
+    async fn get_exchange_rate(&self, from: &str, to: &str) -> Result<f64, ExchangeRateError>;
+}
+
+/// Fetches rates over HTTP and keeps the last good answer per base currency
+/// in a cache directory, used when the service is unreachable.
 pub struct ApiExchangeRateProvider {
-    pub base_url: String,
-    pub client: Client,
+    base_url: String,
+    client: reqwest::Client,
+    cache_dir: Option<PathBuf>,
 }
 
 impl ApiExchangeRateProvider {
-    pub fn new(api_url: &str) -> Self {
-        ApiExchangeRateProvider {
-            base_url: api_url.to_string(),
-            client: Client::new(),
+    /// Creates a provider for `base_url` with a total request `timeout`.
+    pub fn new(
+        base_url: &str,
+        timeout: Duration,
+        cache_dir: Option<PathBuf>,
+    ) -> Result<Self, ExchangeRateError> {
+        let client = reqwest::Client::builder()
+            .timeout(timeout)
+            .connect_timeout(timeout.min(Duration::from_secs(5)))
+            .user_agent(concat!("exchange/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(ApiExchangeRateProvider {
+            base_url: base_url.trim_end_matches('/').to_string(),
+            client,
+            cache_dir,
+        })
+    }
+
+    /// Fetches the current rates for base currency `from`.
+    pub async fn fetch_rates(&self, from: &str) -> Result<ExchangeRates, ExchangeRateError> {
+        let url = format!("{}/latest/{}", self.base_url, from);
+        let response = self.client.get(&url).send().await?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(ExchangeRateError::Status(status.as_u16()));
         }
+        let body = response.text().await?;
+        ExchangeRates::from_json(&body)
+    }
+
+    fn cache_file(&self, base: &str) -> Option<PathBuf> {
+        self.cache_dir
+            .as_ref()
+            .map(|dir| dir.join(format!("rates-{base}.json")))
     }
 }
 
-#[async_trait]
 impl ExchangeRateProvider for ApiExchangeRateProvider {
     async fn get_exchange_rate(&self, from: &str, to: &str) -> Result<f64, ExchangeRateError> {
-        let url = format!("{}/latest/{}", self.base_url, from);
-
-        // Retry loop for network requests
-        let mut attempts = 0;
-        let max_attempts = 1;
-        while attempts < max_attempts {
-            attempts += 1;
-            match self.client.get(&url).send().await {
-                Ok(response) => {
-                    let exchange_rates: ExchangeRates = response.json().await?;
-                    save_response_as_json(&exchange_rates)?;
-                    return match exchange_rates.rates.get(to) {
-                        Some(rate) => Ok(*rate),
-                        None => {
-                            Err(ExchangeRateError::RateNotFound(from.to_string(), to.to_string()))
-                        }
-                    };
-                },
-                Err(err) => {
-                    if attempts == max_attempts {
-                        return read_from_cache(from, to);
+        match self.fetch_rates(from).await {
+            Ok(rates) => {
+                if let Some(path) = self.cache_file(from)
+                    && let Err(err) = write_cache(&path, &rates)
+                {
+                    eprintln!("warning: could not update cache {}: {err}", path.display());
+                }
+                rates.rate(from, to)
+            }
+            Err(err) if err.is_transient() => {
+                let cached = self
+                    .cache_file(from)
+                    .and_then(|path| read_cache(&path).ok());
+                match cached {
+                    Some(rates) => {
+                        eprintln!(
+                            "warning: {err}; using cached rates from {}",
+                            rates.date.as_deref().unwrap_or("an earlier run")
+                        );
+                        rates.rate(from, to)
                     }
+                    None => Err(err),
                 }
             }
-            //tokio::time::sleep(Duration::from_secs(2)).await;  // Wait before retrying
+            Err(err) => Err(err),
         }
-
-        Err(ExchangeRateError::NetworkError("Exceeded maximum retries".to_string()))
     }
 }
 
-fn save_response_as_json(exchange_rates: &ExchangeRates) -> Result<(), io::Error> {
-    let mut file_path = PathBuf::new();
-    file_path.push("exchange_rates_backup.json");
+/// Default cache directory: `$XDG_CACHE_HOME/currency-exchange`, else
+/// `$HOME/.cache/currency-exchange`; `None` when neither is set.
+pub fn default_cache_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|home| PathBuf::from(home).join(".cache"))
+        })?;
+    Some(base.join("currency-exchange"))
+}
 
-    // Serialize exchange_rates to JSON string
-    let json_string = serde_json::to_string(exchange_rates)?;
-
-    // Validate JSON by parsing it
-    let parsed_json: Value = serde_json::from_str(&json_string)?;
-
-    // Write to file
-    let mut file = File::create(file_path)?;
-    serde_json::to_writer(&mut file, &parsed_json)?;
-
+/// Writes the rates atomically (temporary file, then rename).
+pub fn write_cache(path: &Path, rates: &ExchangeRates) -> Result<(), ExchangeRateError> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let json = serde_json::to_string_pretty(rates).map_err(ExchangeRateError::Parse)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json)?;
+    fs::rename(&tmp, path)?;
     Ok(())
 }
 
-fn read_from_cache(from: &str, to: &str) -> Result<f64, ExchangeRateError> {
-    let file_path = "exchange_rates_backup.json";
-    let mut file = File::open(file_path).map_err(ExchangeRateError::IoError)?;
-    let mut data = String::new();
-    file.read_to_string(&mut data).map_err(ExchangeRateError::IoError)?;
-
-    // Handle serde_json::Error correctly
-    let exchange_rates: ExchangeRates = serde_json::from_str(&data)
-        .map_err(|err| ExchangeRateError::IoError(io::Error::new(io::ErrorKind::Other, err)))?;
-
-    match exchange_rates.rates.get(to) {
-        Some(rate) => Ok(*rate),
-        None => Err(ExchangeRateError::RateNotFound(from.to_string(), to.to_string())),
-    }
+pub fn read_cache(path: &Path) -> Result<ExchangeRates, ExchangeRateError> {
+    ExchangeRates::from_json(&fs::read_to_string(path)?)
 }

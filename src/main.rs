@@ -1,38 +1,49 @@
-extern crate reqwest;
+use std::process::ExitCode;
 
-mod exchange_rate;
-mod converter;
+use exchange::cli::{self, Command, USAGE};
+use exchange::converter::CurrencyConverter;
+use exchange::exchange_rate::{
+    ApiExchangeRateProvider, DEFAULT_API_URL, DEFAULT_TIMEOUT, default_cache_dir,
+};
 
-use std::env;
-use exchange_rate::ApiExchangeRateProvider;
-use converter::CurrencyConverter;
-
-#[tokio::main]
-async fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 5 {
-        println!("Usage: exchange <amount> <from_currency> to <to_currency>");
-        return;
-    }
-
-    let amount: f64 = match args[1].parse() {
-        Ok(num) => num,
-        Err(_) => {
-            println!("Invalid amount");
-            return;
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let request = match cli::parse_args(std::env::args().skip(1)) {
+        Ok(Command::Convert(request)) => request,
+        Ok(Command::Help) => {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
+        Err(err) => {
+            eprintln!("error: {err}\n\n{USAGE}");
+            return ExitCode::from(2);
         }
     };
 
-    let from_currency = &args[2].to_uppercase();
-    let to_currency = &args[4].to_uppercase();
+    let provider =
+        match ApiExchangeRateProvider::new(DEFAULT_API_URL, DEFAULT_TIMEOUT, default_cache_dir()) {
+            Ok(provider) => provider,
+            Err(err) => {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+    let converter = CurrencyConverter::new(provider);
 
-    let api_url = "https://api.exchangerate-api.com/v4";
-    let exchange_rate_provider = ApiExchangeRateProvider::new(api_url);
-    let converter = CurrencyConverter::new(exchange_rate_provider);
-
-    // Example: Convert 100 USD to EUR
-    match converter.convert(amount, from_currency, to_currency).await {
-        Ok(result) => println!("Converted amount: {:.2} {}", result, to_currency),
-        Err(err) => eprintln!("Error: {}", err),
+    match converter
+        .convert(request.amount, &request.from, &request.to)
+        .await
+    {
+        Ok(result) => {
+            println!(
+                "{:.2} {} = {:.2} {}",
+                request.amount, request.from, result, request.to
+            );
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
