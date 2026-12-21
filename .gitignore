@@ -1,1 +1,4 @@
 /target
+
+# Compiled binary (build with `cargo build --release`; it lands in target/release/)
+/exchange
