@@ -8,47 +8,17 @@ use exchange::exchange_rate::{
     ApiExchangeRateProvider, ExchangeRateError, ExchangeRateProvider, ExchangeRates, read_cache,
     write_cache,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
+
+mod common;
+
+use common::{Reply, serve_once};
 
 const FIXTURE: &str = include_str!("fixtures/latest_usd.json");
 
-enum Reply {
-    Http {
-        status: &'static str,
-        body: &'static str,
-    },
-    /// Accept the connection but never answer.
-    Silence,
-}
-
-/// Serves one request and returns the base URL of the server.
-async fn serve_once(reply: Reply) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut request = Vec::new();
-        let mut buf = [0u8; 1024];
-        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
-            let n = socket.read(&mut buf).await.unwrap();
-            if n == 0 {
-                return;
-            }
-            request.extend_from_slice(&buf[..n]);
-        }
-        match reply {
-            Reply::Http { status, body } => {
-                let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                socket.write_all(response.as_bytes()).await.unwrap();
-            }
-            Reply::Silence => tokio::time::sleep(Duration::from_secs(30)).await,
-        }
-    });
-    format!("http://{addr}/v4")
+/// Serves one request and returns the base URL of the rate API.
+async fn serve_api(reply: Reply) -> String {
+    let (root, _request) = serve_once(reply).await;
+    format!("{root}/v4")
 }
 
 /// A fresh, empty cache directory per test.
@@ -74,7 +44,7 @@ fn cached_usd(date: &str, eur: f64) -> ExchangeRates {
 #[tokio::test]
 async fn fetches_a_rate_and_updates_the_cache() {
     let cache = cache_dir("success");
-    let url = serve_once(Reply::Http {
+    let url = serve_api(Reply::Http {
         status: "200 OK",
         body: FIXTURE,
     })
@@ -99,7 +69,7 @@ async fn unknown_currency_is_an_error_without_cache_fallback() {
         &cached_usd("2026-01-01", 0.5),
     )
     .unwrap();
-    let url = serve_once(Reply::Http {
+    let url = serve_api(Reply::Http {
         status: "404 Not Found",
         body: r#"{"result":"error"}"#,
     })
@@ -122,7 +92,7 @@ async fn server_error_falls_back_to_the_cache() {
         &cached_usd("2026-01-01", 0.5),
     )
     .unwrap();
-    let url = serve_once(Reply::Http {
+    let url = serve_api(Reply::Http {
         status: "503 Service Unavailable",
         body: "",
     })
@@ -139,7 +109,7 @@ async fn server_error_falls_back_to_the_cache() {
 #[tokio::test]
 async fn server_error_without_cache_is_reported() {
     let cache = cache_dir("server-error-no-cache");
-    let url = serve_once(Reply::Http {
+    let url = serve_api(Reply::Http {
         status: "500 Internal Server Error",
         body: "",
     })
@@ -162,7 +132,7 @@ async fn timeout_falls_back_to_the_cache() {
         &cached_usd("2026-01-01", 0.5),
     )
     .unwrap();
-    let url = serve_once(Reply::Silence).await;
+    let url = serve_api(Reply::Silence).await;
 
     let rate = provider(&url, &cache)
         .get_exchange_rate("USD", "EUR")
@@ -175,7 +145,7 @@ async fn timeout_falls_back_to_the_cache() {
 #[tokio::test]
 async fn timeout_without_cache_is_reported() {
     let cache = cache_dir("timeout-no-cache");
-    let url = serve_once(Reply::Silence).await;
+    let url = serve_api(Reply::Silence).await;
 
     let err = provider(&url, &cache)
         .get_exchange_rate("USD", "EUR")
@@ -194,7 +164,7 @@ async fn cache_is_kept_per_base_currency() {
         &cached_usd("2026-01-01", 0.5),
     )
     .unwrap();
-    let url = serve_once(Reply::Silence).await;
+    let url = serve_api(Reply::Silence).await;
 
     // EUR has no cache of its own; the USD file must not be used for it.
     let err = provider(&url, &cache)
@@ -208,7 +178,7 @@ async fn cache_is_kept_per_base_currency() {
 #[tokio::test]
 async fn malformed_body_is_a_parse_error() {
     let cache = cache_dir("malformed");
-    let url = serve_once(Reply::Http {
+    let url = serve_api(Reply::Http {
         status: "200 OK",
         body: "<html>oops</html>",
     })
