@@ -1,148 +1,91 @@
-# exchange: currency converter for the command line
+# rust-currency-converter
 
-[![CI](https://github.com/genescu/currency-exchange/actions/workflows/ci.yml/badge.svg)](https://github.com/genescu/currency-exchange/actions/workflows/ci.yml)
+[![CI](https://github.com/genescu/rust-currency-converter/actions/workflows/ci.yml/badge.svg)](https://github.com/genescu/rust-currency-converter/actions/workflows/ci.yml)
 
-`exchange` converts an amount between two currencies with the current rates from
-[exchangerate-api.com](https://www.exchangerate-api.com/). It is a small, complete Rust
-program: an async HTTP client with timeouts, typed errors, an offline cache and a test
-suite that needs no internet.
+A currency converter for the command line, written in async Rust, that keeps working when the rate service does not.
+A compact example of a library-plus-binary crate: typed errors, timeouts, an offline cache and tests without network.
 
 ```console
 $ exchange 100 usd to dkk
 100.00 USD = 699.00 DKK
+
+$ exchange 100 usd to eur        # service down, cached rates exist
+warning: the rate service did not answer in time; using cached rates from 2026-12-21
+100.00 USD = 93.60 EUR
 ```
 
-## Why
-
-Converting a price should take one command, not a browser tab. The project is also a
-compact example of idiomatic Rust: a library with a thin binary on top, a trait for the rate source so
-the conversion logic can be tested without the network, and careful error handling
-for the slow or unreachable service.
+Rates come from [exchangerate-api.com](https://www.exchangerate-api.com/) (free endpoint, no key, updated daily); the
+numbers above are from 21 December 2026.
 
 ## Features
 
-- Converts any amount between the 160+ currencies the API knows (ISO 4217 codes,
-  case-insensitive).
-- Validates input: non-negative finite amounts, 3-letter currency codes, a clear usage
-  message for anything else.
-- Times out after 10 seconds (5 seconds to connect) instead of hanging.
-- Keeps the last good rates per base currency in a cache. If the service is
-  unreachable, times out or fails on its side (HTTP 429 or 5xx), it uses the cached
-  rates and says so on stderr. An unknown currency (HTTP 404) is reported, not hidden
-  by the cache.
-- Converting a currency into itself works offline.
+- Any of the 160+ ISO 4217 currencies the API knows, case-insensitive.
+- Input validation: non-negative finite amounts, 3-letter codes, a usage message for anything else.
+- 10 s request timeout (5 s to connect) instead of hanging.
+- Offline fallback: the last good rates per base currency are cached; on timeout, connection error, HTTP 429 or 5xx
+  the cache is used and a warning goes to stderr. An unknown currency (HTTP 404) is reported, never masked.
 - Exit codes: `0` success, `1` conversion failed, `2` wrong arguments.
 
 ## Stack
 
-| Part | Version |
-| --- | --- |
-| Rust | edition 2024, toolchain 1.100.1 (pinned in `rust-toolchain.toml`) |
-| [tokio](https://tokio.rs/) | 1.54 (single-threaded runtime) |
-| [reqwest](https://docs.rs/reqwest) | 0.13 with rustls (no OpenSSL needed) |
-| [serde](https://serde.rs/) / serde_json | 1.0 |
-| Rate source | `https://api.exchangerate-api.com/v4/latest/<BASE>` (free, no API key) |
+Rust 1.100.1, edition 2024 (pinned in `rust-toolchain.toml`) · tokio 1.54 (single-threaded runtime) ·
+reqwest 0.13 with rustls (no OpenSSL) · serde / serde_json 1.0
 
-## Install
+## Quick start
 
-You need Rust. [rustup](https://rustup.rs/) reads `rust-toolchain.toml` and installs
-the pinned toolchain with clippy and rustfmt on first use.
+Needs [rustup](https://rustup.rs/); it installs the pinned toolchain with clippy and rustfmt on first use.
 
 ```bash
-git clone https://github.com/genescu/currency-exchange.git
-cd currency-exchange
-cargo install --path .        # puts `exchange` into ~/.cargo/bin
+git clone https://github.com/genescu/rust-currency-converter.git
+cd rust-currency-converter
+cargo run --release -- 100 usd to eur     # or: cargo install --path .  (puts `exchange` in ~/.cargo/bin)
 ```
-
-Or build without installing; the binary lands in `target/release/exchange`:
-
-```bash
-cargo build --release
-./target/release/exchange 100 usd to eur
-```
-
-## Usage
 
 ```text
 exchange <amount> <from_currency> to <to_currency>
 exchange --help
 ```
 
-Examples:
+The cache lives in `$XDG_CACHE_HOME/currency-exchange/` (default `~/.cache/currency-exchange/`), one
+`rates-<BASE>.json` per base currency; deleting it is always safe.
 
-```console
-$ exchange 1250 usd to ron
-1250.00 USD = 6250.00 RON
-
-$ exchange 19.99 USD to gbp
-19.99 USD = 15.63 GBP
-
-$ exchange 100 usd to xyz
-error: no exchange rate from USD to XYZ
-
-$ exchange 100 usd dkk
-error: wrong arguments
-
-Usage: exchange <amount> <from_currency> to <to_currency>
-...
-```
-
-The results above use the rates of 21 December 2026; yours depend on the day's rates.
-
-When the service cannot be reached but a cached copy exists:
-
-```console
-$ exchange 100 usd to eur
-warning: the rate service did not answer in time; using cached rates from 2026-12-21
-100.00 USD = 93.60 EUR
-```
-
-### Cache
-
-The cache lives in `$XDG_CACHE_HOME/currency-exchange/`, or in
-`~/.cache/currency-exchange/` when `XDG_CACHE_HOME` is not set, with one file per base
-currency (`rates-USD.json`, ...). It is written after every successful request. Delete
-the folder at any time; it is only a fallback.
-
-## Run the checks
+## Tests and quality
 
 ```bash
-cargo test                                      # all tests, offline
-cargo clippy --all-targets -- -D warnings       # lints, warnings are errors
-cargo fmt --check                               # formatting
+cargo test                                   # 28 tests, all offline
+cargo clippy --all-targets -- -D warnings    # no warnings
+cargo fmt --check
 ```
 
-The tests never call the real API:
+| Test file | Covers |
+|---|---|
+| `tests/cli_test.rs` | argument parsing and validation (8) |
+| `tests/converter_test.rs` | conversion math with an in-memory rate provider (5) |
+| `tests/api_parsing_test.rs` | a real, trimmed API response in `tests/fixtures/` and rate lookup (7) |
+| `tests/provider_test.rs` | the HTTP client against a local one-shot server: 404/500/503, timeouts, bad bodies, cache fallback (8) |
 
-- `tests/cli_test.rs`: argument parsing and validation.
-- `tests/converter_test.rs`: conversion math with an in-memory rate provider.
-- `tests/api_parsing_test.rs`: parsing a real, trimmed API response
-  (`tests/fixtures/latest_usd.json`) and rate lookup rules.
-- `tests/provider_test.rs`: the HTTP provider against a local one-shot server:
-  success, HTTP 404/500/503, timeouts, malformed bodies and the cache fallback.
-
-GitHub Actions runs format, clippy, tests and a release build on every push and pull
-request (`.github/workflows/ci.yml`).
+GitHub Actions runs fmt, clippy, the tests and a release build on every push and pull request.
 
 ## Project structure
 
 ```text
-.
-├── Cargo.toml                 package and dependencies
-├── Cargo.lock                 exact dependency versions
-├── rust-toolchain.toml        pinned Rust toolchain
-├── src/
-│   ├── main.rs                binary: wires parsing, provider and output together
-│   ├── lib.rs                 library root
-│   ├── cli.rs                 argument parsing and validation
-│   ├── converter.rs           conversion on top of any rate provider
-│   └── exchange_rate.rs       API client, response model, errors, cache
-├── tests/                     integration tests and the API fixture
-└── .github/workflows/ci.yml   continuous integration
+src/
+├── main.rs            binary: parsing, provider and output wired together
+├── lib.rs             library root
+├── cli.rs             argument parsing and validation
+├── converter.rs       conversion on top of any rate provider (trait)
+└── exchange_rate.rs   HTTP client, response model, errors, cache
+tests/                 integration tests and the API fixture
+.github/workflows/     CI
 ```
 
-## Data source
+## Next steps
 
-Rates come from the free, key-less endpoint of exchangerate-api.com, updated once a
-day; see their [terms](https://www.exchangerate-api.com/terms). The rates are for
-information, not for trading.
+- A `--json` output mode for scripts.
+- Pluggable rate sources (e.g. the ECB daily reference rates) behind the existing provider trait.
+
+Rates are for information, not for trading; see the provider's [terms](https://www.exchangerate-api.com/terms).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
