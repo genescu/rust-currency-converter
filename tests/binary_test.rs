@@ -1,0 +1,61 @@
+//! The `exchange` binary itself: exit codes and output for cases that need
+//! no network.
+
+use std::process::{Command, Output};
+
+fn exchange(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_exchange"))
+        .args(args)
+        .output()
+        .expect("run exchange")
+}
+
+fn text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn unknown_currency_gives_a_clear_message_and_exit_code_2() {
+    for (args, code) in [
+        (["1", "abc", "to", "eur"], "ABC"),
+        (["1", "usd", "to", "xyz"], "XYZ"),
+    ] {
+        let out = exchange(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        let stderr = text(&out.stderr);
+        assert!(
+            stderr.starts_with(&format!("error: Unknown currency: {code}\n")),
+            "{stderr}"
+        );
+        assert!(stderr.contains("exchange --list"), "{stderr}");
+    }
+}
+
+#[test]
+fn list_prints_the_supported_codes() {
+    let out = exchange(&["--list"]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = text(&out.stdout);
+    for code in ["BTC  Bitcoin", "ETH  Ethereum", "XMR  Monero", "EUR", "USD"] {
+        assert!(stdout.contains(code), "{code}");
+    }
+}
+
+#[test]
+fn help_exits_0_and_bad_arguments_exit_2() {
+    let help = exchange(&["--help"]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(text(&help.stdout).starts_with("Usage: exchange"));
+
+    let bad = exchange(&["100", "usd"]);
+    assert_eq!(bad.status.code(), Some(2));
+    assert!(text(&bad.stderr).contains("Usage: exchange"));
+}
+
+#[test]
+fn same_currency_needs_no_network() {
+    let out = exchange(&["0.5", "btc", "to", "BTC"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(text(&out.stdout), "0.50 BTC = 0.50 BTC\n");
+}

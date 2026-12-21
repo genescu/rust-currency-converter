@@ -2,15 +2,27 @@
 
 use std::fmt;
 
+use crate::currency;
+
 /// Usage text printed for `--help` and for malformed arguments.
 pub const USAGE: &str = "\
 Usage: exchange <amount> <from_currency> to <to_currency>
+       exchange --list
+       exchange --help
 
   <amount>          non-negative number, e.g. 100 or 12.50
-  <from_currency>   ISO 4217 code, e.g. usd, EUR (case does not matter)
-  <to_currency>     ISO 4217 code
+  <from_currency>   fiat code such as USD or EUR, or BTC, ETH, XMR
+                    (case does not matter)
+  <to_currency>     the same kinds of code
 
-Example: exchange 100 usd to dkk";
+Options:
+  -l, --list        show all supported currency codes
+  -h, --help        show this text
+
+Examples:
+  exchange 100 usd to dkk
+  exchange 1 btc to eur
+  exchange 0.5 eth to xmr";
 
 /// A parsed conversion request.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,6 +37,7 @@ pub struct Request {
 pub enum Command {
     Convert(Request),
     Help,
+    List,
 }
 
 /// Why the command line could not be parsed.
@@ -34,6 +47,8 @@ pub enum ArgsError {
     Usage,
     InvalidAmount(String),
     InvalidCurrency(String),
+    /// A well-formed code that is neither a known fiat nor a supported crypto.
+    UnknownCurrency(String),
 }
 
 impl fmt::Display for ArgsError {
@@ -49,6 +64,7 @@ impl fmt::Display for ArgsError {
                     "invalid currency '{c}': expected a 3-letter code such as USD"
                 )
             }
+            ArgsError::UnknownCurrency(c) => write!(f, "Unknown currency: {c}"),
         }
     }
 }
@@ -66,6 +82,7 @@ where
 
     match args.as_slice() {
         [flag] if matches!(*flag, "-h" | "--help" | "help") => Ok(Command::Help),
+        [flag] if matches!(*flag, "-l" | "--list" | "list") => Ok(Command::List),
         [amount, from, keyword, to] if keyword.eq_ignore_ascii_case("to") => {
             Ok(Command::Convert(Request {
                 amount: parse_amount(amount)?,
@@ -86,11 +103,18 @@ pub fn parse_amount(s: &str) -> Result<f64, ArgsError> {
 }
 
 /// Validates a 3-letter currency code and returns it in upper case.
+///
+/// A well-formed code that the converter does not support is rejected
+/// here, before any request is made.
 pub fn parse_currency(s: &str) -> Result<String, ArgsError> {
     let code = s.trim();
-    if code.len() == 3 && code.bytes().all(|b| b.is_ascii_alphabetic()) {
-        Ok(code.to_ascii_uppercase())
+    if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return Err(ArgsError::InvalidCurrency(s.to_string()));
+    }
+    let code = code.to_ascii_uppercase();
+    if currency::is_supported(&code) {
+        Ok(code)
     } else {
-        Err(ArgsError::InvalidCurrency(s.to_string()))
+        Err(ArgsError::UnknownCurrency(code))
     }
 }

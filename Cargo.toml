@@ -2,7 +2,7 @@
 name = "exchange"
 version = "0.2.0"
 edition = "2024"
-description = "Command-line currency converter using the exchangerate-api.com open rates"
+description = "Command-line currency converter: fiat rates from exchangerate-api.com, BTC, ETH and XMR prices from CoinGecko"
 readme = "README.md"
 publish = false
 
