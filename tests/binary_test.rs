@@ -86,3 +86,30 @@ fn an_argument_that_is_not_text_gives_an_error_not_a_crash() {
     assert!(stderr.contains("Usage: exchange"), "{stderr}");
     assert!(!stderr.contains("panicked"), "{stderr}");
 }
+
+#[test]
+fn a_closed_output_pipe_ends_quietly() {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    for args in [["--list"], ["--help"]] {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_exchange"))
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("run exchange");
+        drop(child.stdout.take()); // the reader is gone before anything is written
+        let mut stderr = String::new();
+        child
+            .stderr
+            .take()
+            .expect("stderr")
+            .read_to_string(&mut stderr)
+            .expect("read stderr");
+        let status = child.wait().expect("wait");
+
+        assert_eq!(status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(stderr.is_empty(), "{args:?}: {stderr}");
+    }
+}
