@@ -93,13 +93,17 @@ fn a_closed_output_pipe_ends_quietly() {
     use std::process::Stdio;
 
     for args in [["--list"], ["--help"]] {
+        // Close the read end before the program starts. Dropping a piped stdout after
+        // `spawn()` races with the child: when it writes first, the write lands in the
+        // pipe buffer and the broken-pipe path is never taken.
+        let (reader, writer) = std::io::pipe().expect("create pipe");
+        drop(reader);
         let mut child = Command::new(env!("CARGO_BIN_EXE_exchange"))
             .args(args)
-            .stdout(Stdio::piped())
+            .stdout(writer)
             .stderr(Stdio::piped())
             .spawn()
             .expect("run exchange");
-        drop(child.stdout.take()); // the reader is gone before anything is written
         let mut stderr = String::new();
         child
             .stderr
