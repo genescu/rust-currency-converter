@@ -185,13 +185,13 @@ cargo test --locked          # 60 tests, all offline
 
 | Test file | Tests | Covers |
 |-----------|-------|--------|
-| `tests/cli_test.rs` | 12 | Argument parsing and validation, crypto codes, unknown codes, `--list` |
+| `tests/cli_test.rs` | 14 | Argument parsing and validation, crypto codes, unknown codes, `--list`, arguments that are not UTF-8 |
 | `tests/currency_test.rs` | 6 | Supported codes, CoinGecko ids, amount formatting, `--list` text |
 | `tests/converter_test.rs` | 5 | Conversion math with an in-memory rate provider |
 | `tests/api_parsing_test.rs` | 7 | A real, trimmed API response in `tests/fixtures/` and rate lookup |
 | `tests/provider_test.rs` | 8 | Fiat HTTP client against a local one-shot server: 404/500/503, timeouts, bad bodies, cache fallback |
 | `tests/crypto_test.rs` | 14 | CoinGecko client against a local server (request URL, 429, timeout, bad bodies), routing of every pair kind, an end-to-end BTC to EUR run against two local servers |
-| `tests/binary_test.rs` | 4 | The built binary: `Unknown currency` message and exit code 2, `--list`, `--help`, exit codes |
+| `tests/binary_test.rs` | 6 | The built binary: `Unknown currency` message and exit code 2, `--list`, `--help`, exit codes, non-UTF-8 arguments, a closed output pipe |
 
 ---
 
