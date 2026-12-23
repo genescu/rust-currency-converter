@@ -1,5 +1,6 @@
 //! Command-line argument parsing.
 
+use std::ffi::OsString;
 use std::fmt;
 
 use crate::currency;
@@ -49,6 +50,8 @@ pub enum ArgsError {
     InvalidCurrency(String),
     /// A well-formed code that is neither a known fiat nor a supported crypto.
     UnknownCurrency(String),
+    /// An argument that is not valid UTF-8 text (shown with replacement characters).
+    NotText(String),
 }
 
 impl fmt::Display for ArgsError {
@@ -65,6 +68,7 @@ impl fmt::Display for ArgsError {
                 )
             }
             ArgsError::UnknownCurrency(c) => write!(f, "Unknown currency: {c}"),
+            ArgsError::NotText(a) => write!(f, "argument '{a}' is not valid text (UTF-8)"),
         }
     }
 }
@@ -92,6 +96,24 @@ where
         }
         _ => Err(ArgsError::Usage),
     }
+}
+
+/// Parses the raw process arguments (`std::env::args_os()` without the program
+/// name). Unlike `std::env::args()`, an argument that is not valid UTF-8 gives
+/// an error instead of a panic.
+pub fn parse_os_args<I>(args: I) -> Result<Command, ArgsError>
+where
+    I: IntoIterator<Item = OsString>,
+{
+    let args = args
+        .into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|raw| ArgsError::NotText(raw.to_string_lossy().into_owned()))
+        })
+        .collect::<Result<Vec<String>, ArgsError>>()?;
+
+    parse_args(args)
 }
 
 /// Parses an amount; rejects negative, NaN and infinite values.

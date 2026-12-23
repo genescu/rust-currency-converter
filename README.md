@@ -180,7 +180,7 @@ GitHub Actions runs the same commands, the tests and a release build on every pu
 ## Testing
 
 ```bash
-cargo test --locked          # 56 tests, all offline
+cargo test --locked          # 59 tests, all offline
 ```
 
 | Test file | Tests | Covers |

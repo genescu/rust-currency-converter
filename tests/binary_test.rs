@@ -59,3 +59,30 @@ fn same_currency_needs_no_network() {
     assert_eq!(out.status.code(), Some(0));
     assert_eq!(text(&out.stdout), "0.50 BTC = 0.50 BTC\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn an_argument_that_is_not_text_gives_an_error_not_a_crash() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let out = Command::new(env!("CARGO_BIN_EXE_exchange"))
+        .args([
+            OsStr::new("1"),
+            OsStr::from_bytes(b"us\xff"),
+            OsStr::new("to"),
+            OsStr::new("eur"),
+        ])
+        .output()
+        .expect("run exchange");
+
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.starts_with("error: argument 'us\u{fffd}' is not valid text (UTF-8)\n"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("Usage: exchange"), "{stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}

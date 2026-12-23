@@ -1,4 +1,6 @@
-use exchange::cli::{ArgsError, Command, Request, USAGE, parse_args};
+use std::ffi::OsString;
+
+use exchange::cli::{ArgsError, Command, Request, USAGE, parse_args, parse_os_args};
 
 fn convert(amount: f64, from: &str, to: &str) -> Command {
     Command::Convert(Request {
@@ -128,4 +130,29 @@ fn rejects_bad_currency_codes() {
             "to {bad:?}"
         );
     }
+}
+
+#[test]
+fn os_arguments_that_are_text_parse_like_strings() {
+    let args = ["100", "usd", "to", "dkk"].map(OsString::from);
+    assert_eq!(parse_os_args(args), Ok(convert(100.0, "USD", "DKK")));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_os_argument_that_is_not_text_is_an_error() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let args = vec![
+        OsString::from("1"),
+        OsString::from_vec(b"e\xffr".to_vec()),
+        OsString::from("to"),
+        OsString::from("usd"),
+    ];
+    let err = parse_os_args(args).unwrap_err();
+    assert_eq!(err, ArgsError::NotText("e\u{fffd}r".to_string()));
+    assert_eq!(
+        err.to_string(),
+        "argument 'e\u{fffd}r' is not valid text (UTF-8)"
+    );
 }

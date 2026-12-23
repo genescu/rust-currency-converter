@@ -10,7 +10,7 @@ use exchange::exchange_rate::{
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let request = match cli::parse_args(std::env::args().skip(1)) {
+    let request = match cli::parse_os_args(std::env::args_os().skip(1)) {
         Ok(Command::Convert(request)) => request,
         Ok(Command::Help) => {
             println!("{USAGE}");
